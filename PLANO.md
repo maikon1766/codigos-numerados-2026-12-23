@@ -1,103 +1,41 @@
-# 📋 Plano do projeto: codigos-numerados-2026-12-23
+# 📋 Plano do projeto: ai-studio-pc (13)
 
-_Gerado em 23/12/2026, 04:26:46 — sem IA, lendo os arquivos._
+_Gerado em 21/12/2026, 13:16:41 — sem IA, lendo os arquivos._
 
 ## 📊 Visão geral
 | Item | Valor |
 |---|---|
-| Arquivos | 98 |
-| Linhas | 49.570 |
-| Telas/páginas | 73 |
+| Arquivos | 97 |
+| Linhas | 8.125 |
+| Telas/páginas | 3 |
 | Rotas do backend | 0 |
 | Chamadas do app | 0 |
 | Tabelas do banco | 0 |
-| Variáveis de ambiente | 0 |
+| Variáveis de ambiente | 6 |
 
-**Linguagens:** HTML (73), Imagem (17), Imagem SVG (2), JavaScript (2), Ícone (1), Outros (1), Markdown (1), JSON (1)
+**Linguagens:** JavaScript (44), Imagem (30), JSON (4), Imagem SVG (4), Python (4), HTML (3), YAML (2), Ícone (2), Batch (Windows) (1), Shell (1), Outros (1), Markdown (1)
 
 ## 💡 O que fazer (em ordem)
-1. 🧹 Tirar a Replit de 1 arquivo(s) (🏗️ Preparar → Fazer tudo)
-2. 📝 Criar um README.md explicando como rodar
-3. 🚫 Criar .gitignore (não mandar node_modules ao GitHub)
+1. 🧹 Tirar a Replit de 9 arquivo(s) (🏗️ Preparar → Fazer tudo)
+2. 🔐 Criar um .env.example com: DADOS_EM, LOCALAPPDATA, PONTE_BASE, PONTE_CODIGO, PONTE_PORTA, TESTE_SAIR (os valores você coloca no servidor, nunca no código)
+3. 📝 Criar um README.md explicando como rodar
+4. 🚫 Criar .gitignore (não mandar node_modules ao GitHub)
 
 ## 🚀 Por onde começa
+- `app/index.html`
 - `index.html`
+
+## ⌨️ Comandos (package.json)
+| Pasta | Comando | O que roda |
+|---|---|---|
+| . | `npm run programa` | `electron .` |
+| . | `npm run exe` | `electron-builder --win nsis portable --x64 --publish never` |
 
 ## 📱 Telas e páginas
 | Endereço | Arquivo |
 |---|---|
-| `1.html` | 1.html |
-| `2.html` | 2.html |
-| `3.html` | 3.html |
-| `4.html` | 4.html |
-| `5.html` | 5.html |
-| `6.html` | 6.html |
-| `7.html` | 7.html |
-| `8.html` | 8.html |
-| `9.html` | 9.html |
-| `10.html` | 10.html |
-| `11.html` | 11.html |
-| `12.html` | 12.html |
-| `13.html` | 13.html |
-| `14.html` | 14.html |
-| `15.html` | 15.html |
-| `16.html` | 16.html |
-| `17.html` | 17.html |
-| `18.html` | 18.html |
-| `19.html` | 19.html |
-| `20.html` | 20.html |
-| `21.html` | 21.html |
-| `22.html` | 22.html |
-| `23.html` | 23.html |
-| `24.html` | 24.html |
-| `25.html` | 25.html |
-| `26.html` | 26.html |
-| `27.html` | 27.html |
-| `28.html` | 28.html |
-| `29.html` | 29.html |
-| `30.html` | 30.html |
-| `31.html` | 31.html |
-| `32.html` | 32.html |
-| `33.html` | 33.html |
-| `34.html` | 34.html |
-| `35.html` | 35.html |
-| `36.html` | 36.html |
-| `37.html` | 37.html |
-| `38.html` | 38.html |
-| `39.html` | 39.html |
-| `40.html` | 40.html |
-| `41.html` | 41.html |
-| `42.html` | 42.html |
-| `43.html` | 43.html |
-| `44.html` | 44.html |
-| `45.html` | 45.html |
-| `46.html` | 46.html |
-| `47.html` | 47.html |
-| `48.html` | 48.html |
-| `49.html` | 49.html |
-| `50.html` | 50.html |
-| `51.html` | 51.html |
-| `52.html` | 52.html |
-| `53.html` | 53.html |
-| `54.html` | 54.html |
-| `55.html` | 55.html |
-| `56.html` | 56.html |
-| `57.html` | 57.html |
-| `58.html` | 58.html |
-| `59.html` | 59.html |
-| `60.html` | 60.html |
-| `61.html` | 61.html |
-| `62.html` | 62.html |
-| `63.html` | 63.html |
-| `64.html` | 64.html |
-| `65.html` | 65.html |
-| `66.html` | 66.html |
-| `67.html` | 67.html |
-| `68.html` | 68.html |
-| `69.html` | 69.html |
-| `70.html` | 70.html |
-| `71.html` | 71.html |
-| `hub.html` | hub.html |
+| `app/index.html` | app/index.html |
+| `electron/navegador.html` | electron/navegador.html |
 | `index.html` | index.html |
 
 ## 🖥️ Rotas do backend
@@ -113,19 +51,144 @@ _Nenhum encontrado._
 _Nenhuma tabela encontrada._
 
 ## 🔐 Variáveis de ambiente (configurar no servidor)
-_Nenhuma._
+- `DADOS_EM`
+- `LOCALAPPDATA`
+- `PONTE_BASE`
+- `PONTE_CODIGO`
+- `PONTE_PORTA`
+- `TESTE_SAIR`
+
+_Só os nomes. Os valores (chaves, senhas) nunca vão no código nem no GitHub._
+
+## 🤖 IA usada
+- generativelanguage.googleapis.com
+- api.groq.com
+- openrouter.ai
+- api.openai.com
+- api.anthropic.com
+
+## 🌐 Serviços de fora que ele acessa
+- api.anthropic.com
+- api.github.com
+- api.groq.com
+- api.openai.com
+- cdn.jsdelivr.net
+- cdn.tailwindcss.com
+- cdnjs.cloudflare.com
+- esm.sh
+- generativelanguage.googleapis.com
+- git-scm.com
+- github.com
+- nodejs.org
+- openrouter.ai
+- raw.github.com
+- stuartk.com
+- stuk.github.io
+
+## 📦 Peças principais (dependências)
+`msedge-tts` · `ws`
 
 ## 🧹 Arquivos com coisa da Replit
+- app/js/ferramentas-extras.js
+- app/js/kits-terminal.js
+- app/js/receitas-prontas.js
+- app/js/rodar-projeto.js
+- app/js/sk-repo.js
+- app/kits/organizar.py
+- app/kits/servir.py
+- app/service-worker.js
 - service-worker.js
 
 ## 🔁 Roteiro para recriar fora da Replit
 1. Importar o projeto no Mini SK e tocar em 🏗️ Preparar → ✅ Fazer tudo (tira a Replit, cria os arquivos que faltam).
 2. Não tem backend: o site sozinho basta (Netlify ou GitHub Pages).
-3. Testar a prévia; se der erro, 🤖 Mandar os erros para a IA.
-4. App: 📲 Instalável (PWA), 📦 APK ou 🖥️ Desktop (.exe) pelo 🏗️ Preparar.
+3. Variáveis: cadastrar 6 variável(is) no servidor (lista acima).
+4. Testar a prévia; se der erro, 🤖 Mandar os erros para a IA.
+5. App: 📲 Instalável (PWA), 📦 APK ou 🖥️ Desktop (.exe) pelo 🏗️ Preparar.
 
 ## 🌳 Árvore de arquivos
 ```
+├─ 📁 .github/
+│  └─ 📁 workflows/
+│     ├─ apk.yml
+│     └─ programa-exe.yml
+├─ 📁 app/
+│  ├─ 📁 icons/
+│  │  ├─ apple-touch-icon.png
+│  │  ├─ icon-128.png
+│  │  ├─ icon-144.png
+│  │  ├─ icon-152.png
+│  │  ├─ icon-16.png
+│  │  ├─ icon-180.png
+│  │  ├─ icon-192.png
+│  │  ├─ icon-32.png
+│  │  ├─ icon-384.png
+│  │  ├─ icon-48.png
+│  │  ├─ icon-512.png
+│  │  ├─ icon-72.png
+│  │  ├─ icon-96.png
+│  │  ├─ icon.svg
+│  │  ├─ maskable-192.png
+│  │  ├─ maskable-512.png
+│  │  └─ maskable.svg
+│  ├─ 📁 js/
+│  │  ├─ ais-tudo.js
+│  │  ├─ baixar-seguro.js
+│  │  ├─ celular-firme.js
+│  │  ├─ conversa-celular.js
+│  │  ├─ economico.js
+│  │  ├─ editor-projeto.js
+│  │  ├─ ferramentas-extras.js
+│  │  ├─ github-projeto.js
+│  │  ├─ juridico-motor.js
+│  │  ├─ kits-terminal.js
+│  │  ├─ md-vivo.js
+│  │  ├─ modo-juridico.js
+│  │  ├─ montar-app.js
+│  │  ├─ pacotes.js
+│  │  ├─ partes-juntar.js
+│  │  ├─ pc-acoes.js
+│  │  ├─ pc-extras.js
+│  │  ├─ ponte-pai.js
+│  │  ├─ previa-viva.js
+│  │  ├─ receitas-guardar.js
+│  │  ├─ receitas-leitor.js
+│  │  ├─ receitas-prontas.js
+│  │  ├─ receitas.js
+│  │  ├─ repo-ais.js
+│  │  ├─ rodar-projeto.js
+│  │  ├─ saldo-comum.js
+│  │  ├─ sk-repo.js
+│  │  ├─ tela-compacta.js
+│  │  ├─ terminal-chat.js
+│  │  ├─ terminal-claro.js
+│  │  ├─ voz-ais.js
+│  │  ├─ voz-conversa.js
+│  │  └─ zip-indice.js
+│  ├─ 📁 kits/
+│  │  ├─ juntar.py
+│  │  ├─ organizar.py
+│  │  ├─ servir.py
+│  │  ├─ verificar.bat
+│  │  ├─ verificar.sh
+│  │  └─ voz-francisco.py
+│  ├─ 📁 lib/
+│  │  ├─ jszip.min.js
+│  │  └─ segredos.js
+│  ├─ favicon.ico
+│  ├─ index.html
+│  ├─ manifest.json
+│  └─ service-worker.js
+├─ 📁 electron/
+│  ├─ instalar.nsh
+│  ├─ main.cjs
+│  ├─ navegador.html
+│  ├─ ponte.cjs
+│  ├─ preload-nav.cjs
+│  ├─ preload.cjs
+│  ├─ saude.cjs
+│  ├─ terminal.cjs
+│  └─ voz.cjs
 ├─ 📁 icons/
 │  ├─ apple-touch-icon.png
 │  ├─ icon-128.png
@@ -144,85 +207,11 @@ _Nenhuma._
 │  ├─ maskable-192.png
 │  ├─ maskable-512.png
 │  └─ maskable.svg
-├─ 1.html
-├─ 10.html
-├─ 11.html
-├─ 12.html
-├─ 13.html
-├─ 14.html
-├─ 15.html
-├─ 16.html
-├─ 17.html
-├─ 18.html
-├─ 19.html
-├─ 2.html
-├─ 20.html
-├─ 21.html
-├─ 22.html
-├─ 23.html
-├─ 24.html
-├─ 25.html
-├─ 26.html
-├─ 27.html
-├─ 28.html
-├─ 29.html
-├─ 3.html
-├─ 30.html
-├─ 31.html
-├─ 32.html
-├─ 33.html
-├─ 34.html
-├─ 35.html
-├─ 36.html
-├─ 37.html
-├─ 38.html
-├─ 39.html
-├─ 4.html
-├─ 40.html
-├─ 41.html
-├─ 42.html
-├─ 43.html
-├─ 44.html
-├─ 45.html
-├─ 46.html
-├─ 47.html
-├─ 48.html
-├─ 49.html
-├─ 5.html
-├─ 50.html
-├─ 51.html
-├─ 52.html
-├─ 53.html
-├─ 54.html
-├─ 55.html
-├─ 56.html
-├─ 57.html
-├─ 58.html
-├─ 59.html
-├─ 6.html
-├─ 60.html
-├─ 61.html
-├─ 62.html
-├─ 63.html
-├─ 64.html
-├─ 65.html
-├─ 66.html
-├─ 67.html
-├─ 68.html
-├─ 69.html
-├─ 7.html
-├─ 70.html
-├─ 71.html
-├─ 8.html
-├─ 9.html
+├─ apk.config.json
 ├─ favicon.ico
-├─ hub.html
-├─ hub.webmanifest
-├─ icon-192.png
-├─ icon-512.png
 ├─ index.html
-├─ LISTA.md
+├─ LEIA-ME.md
 ├─ manifest.json
-├─ service-worker.js
-└─ sw.js
+├─ package.json
+└─ service-worker.js
 ```

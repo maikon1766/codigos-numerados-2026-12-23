@@ -1,13 +1,16 @@
 {
-  "id": "./app-maikon-caldeira-aplicativos",
-  "name": "Maikon Caldeira — Aplicativos",
-  "short_name": "Meus Apps",
+  "name": "ai-studio-pc (13)",
+  "short_name": "ai-studio-pc",
+  "description": "ai-studio-pc (13)",
+  "id": "./app-ai-studio-pc-13",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#ffffff",
-  "theme_color": "#00ffff",
+  "orientation": "any",
+  "background_color": "#0f1420",
+  "theme_color": "#0f1420",
   "lang": "pt-BR",
+  "dir": "ltr",
   "icons": [
     {
       "src": "icons/icon-48.png",
@@ -88,7 +91,10 @@
       "purpose": "any"
     }
   ],
-  "description": "Maikon Caldeira — Aplicativos",
-  "orientation": "any",
-  "dir": "ltr"
+  "shortcuts": [
+    {
+      "name": "AI Studio PC",
+      "url": "app/index.html"
+    }
+  ]
 }
