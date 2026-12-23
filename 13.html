@@ -1,0 +1,576 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#ffffff"><title>Gerador de Texto</title>
+<!-- 📝 Gerador de Texto 22/12-A · um arquivo só · sem servidor (porteiro) · regras que você cria e soma -->
+<script>window.__SK_PORTEIRO_SO_FUNCOES=true;
+(function(){try{var k='__t';localStorage.setItem(k,1);localStorage.removeItem(k);}catch(e){var m={};try{Object.defineProperty(window,'localStorage',{configurable:true,value:{getItem:function(k){return k in m?m[k]:null},setItem:function(k,v){m[k]=String(v)},removeItem:function(k){delete m[k]},clear:function(){m={}},key:function(i){return Object.keys(m)[i]||null},get length(){return Object.keys(m).length}}});}catch(e2){}}})();
+</script><script>/* =========================================================================
+   SK Jurídico — sk-porteiro.js  (18/12-A)
+   O "PORTEIRO": faz o papel do servidor DENTRO do app (HTML / APK).
+   Fica na entrada do app (antes de tudo). Quando a tela pede /api/...,
+   ele responde ali mesmo, no formato que o MANUAL descreve:
+     • IA (process, stream, refine, chat, code…) → chama a IA direto com a
+       chave guardada no aparelho, e devolve aos pedaços (SSE) igual o servidor.
+     • Ementas, snippets, modelos, histórico, processos… → guarda no aparelho.
+     • Chaves (settings/keys) → guarda no aparelho (nunca vão para o código).
+     • Ler arquivo (upload/extract-text) → PDF, DOCX, TXT, HTML lidos no aparelho.
+     • Jurisprudência (DataJud) → no APK sai direto; no navegador pode ser bloqueado.
+     • Rota que ainda não foi convertida → devolve um ERRO ESCRITO (JSON),
+       em vez da página que travava a tela.
+   Nada de servidor, PM2, Docker ou nginx.
+   ========================================================================= */
+(function () {
+  'use strict';
+  if (window.__SK_PORTEIRO) return;
+  const VERSAO = 'porteiro 18/12-C';
+  const fetchOriginal = window.fetch.bind(window);
+  const LOG = [];
+  const anotar = (m, r, s) => { LOG.unshift({ quando: new Date().toLocaleTimeString('pt-BR'), m, r, s }); LOG.length = Math.min(LOG.length, 80); };
+
+  // ───────── guardar no aparelho (tabelas fixas, uma por assunto) ─────────
+  const P = 'skp:';
+  const lerT = (t) => { try { return JSON.parse(localStorage.getItem(P + t) || '[]'); } catch (e) { return []; } };
+  const gravarT = (t, v) => { try { localStorage.setItem(P + t, JSON.stringify(v)); } catch (e) { throw new Error('memória do aparelho cheia'); } };
+  const lerO = (k, d) => { try { const v = localStorage.getItem(P + k); return v ? JSON.parse(v) : d; } catch (e) { return d; } };
+  const gravarO = (k, v) => { try { localStorage.setItem(P + k, JSON.stringify(v)); } catch (e) {} };
+  const novoId = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+  const agora = () => new Date().toISOString();
+
+  // ───────── respostas ─────────
+  const json = (obj, status) => new Response(JSON.stringify(obj), { status: status || 200, headers: { 'Content-Type': 'application/json; charset=utf-8' } });
+  const erro = (msg, status) => json({ error: msg, message: msg, ok: false }, status || 400);
+
+  // ───────── chaves ─────────
+  function chaves() { return lerO('chaves', {}); }
+  // manual 1.3: descobre a IA pelo começo da chave (AIza, gsk_, sk-or-, sk-ant-, pplx-, xai-…)
+  function provedorDaChave(v) {
+    v = String(v || '');
+    if (/^AIza/.test(v) || /^AQ\.[A-Za-z0-9_-]{20,}/.test(v)) return 'gemini'; if (/^gsk_/.test(v)) return 'groq'; if (/^sk-or-/.test(v)) return 'openrouter';
+    if (/^sk-ant-/.test(v)) return 'anthropic'; if (/^pplx-/.test(v)) return 'perplexity'; if (/^xai-/.test(v)) return 'xai';
+    if (/^together-/.test(v)) return 'together'; if (/^sk-/.test(v)) return 'openai'; return '';
+  }
+  function chave(...nomes) {
+    const c = chaves();
+    for (const n of nomes) for (const k of Object.keys(c)) if (provedorDaChave(c[k]) === n && c[k]) return c[k];
+    for (const n of nomes) { for (const k of Object.keys(c)) if (k.toLowerCase().replace(/[^a-z]/g, '').includes(n)) if (c[k]) return c[k]; }
+    return '';
+  }
+  const mascarar = (v) => (v ? v.slice(0, 4) + '••••' + v.slice(-4) : '');
+
+  // ───────── IA ─────────
+  const ACOES = {
+    minuta: 'Redija a peça/minuta completa, pronta para protocolo, com endereçamento, qualificação, DOS FATOS, DO DIREITO, DA JURISPRUDÊNCIA (se houver ementas fornecidas) e DOS PEDIDOS.',
+    resumir: 'Faça um resumo estruturado: natureza, partes, fatos, fundamentos, pedidos e situação atual.',
+    revisar: 'Faça uma revisão crítica: erros, pontos fracos, riscos e sugestões de melhoria.',
+    refinar: 'Reescreva com linguagem jurídica mais técnica e precisa, sem mudar o sentido.',
+    analisar: 'Analise riscos, teses possíveis, provas necessárias e próximos passos.',
+    simplificar: 'Explique em linguagem simples, para um cliente leigo entender.',
+    corrigir: 'Corrija gramática, ortografia e estilo, mantendo o conteúdo.',
+    lacunas: 'Aponte omissões, lacunas e o que falta complementar.',
+    'modo-estrito': 'Responda EXCLUSIVAMENTE com base no texto fornecido.',
+    'modo-redacao': 'Eleve a redação ao padrão de tribunal superior.',
+  };
+  const AVISO_JURIS = 'Nunca invente jurisprudência, número de processo, relator ou data. Use só as ementas fornecidas; se não houver, não cite julgados.';
+
+  function montarPedido(b) {
+    let texto = b.text || b.texto || b.prompt || b.message || b.mensagem || b.input || '';
+    if (!texto && Array.isArray(b.messages)) { const u = [...b.messages].reverse().find((m) => m.role === 'user'); texto = u ? (u.content || '') : ''; }
+    const acao = b.action || b.acao || '';
+    let instr = ACOES[acao] || '';
+    if (b.customActionId) { const ca = lerT('custom-actions').find((x) => x.id === b.customActionId); if (ca) instr = ca.prompt || ca.instrucao || ca.texto || instr; }
+    const ids = b.ementaIds || b.ementas || [];
+    let ementas = '';
+    if (Array.isArray(ids) && ids.length) {
+      const todas = lerT('ementas'); const usar = ids.map((id) => (typeof id === 'object' ? id : todas.find((e) => e.id === id))).filter(Boolean);
+      if (usar.length) ementas = '\n\n=== EMENTAS DE REFERÊNCIA — CITE-AS LITERALMENTE NA SEÇÃO DA JURISPRUDÊNCIA ===\n' + usar.map((e, i) => (i + 1) + '. ' + (e.titulo ? e.titulo + ' — ' : '') + (e.texto || e.ementa || '')).join('\n\n') + '\n=== FIM DAS EMENTAS ===';
+    }
+    if (b.documento || b.document || b.currentText) texto = 'DOCUMENTO ATUAL:\n' + (b.documento || b.document || b.currentText) + '\n\nPEDIDO DE AJUSTE:\n' + texto;
+    const sistema = [b.system || b.systemPrompt || lerO('systemPrompt', ''), instr, b.semAviso ? '' : AVISO_JURIS, b.verbosity === 'curta' ? 'Seja conciso.' : ''].filter(Boolean).join('\n');
+    const historico = Array.isArray(b.messages) ? b.messages.filter((m) => m.role !== 'system').slice(0, -1) : [];
+    return { sistema, texto: texto + ementas, historico };
+  }
+
+  function escolherIA(b) {
+    const m = b.model || b.modelo || lerO('modeloPadrao', 'economico');
+    if (m === 'custom' || b.customKey || b.customUrl) return { tipo: 'oai', url: (b.customUrl || lerO('customUrl', '') || 'https://openrouter.ai/api/v1').replace(/\/+$/, ''), chave: b.customKey || chave('custom', 'demo', 'openrouter', 'groq', 'openai'), modelo: b.customModel || lerO('customModel', '') || 'openrouter/auto' };
+    if (m === 'perplexity') return { tipo: 'oai', url: 'https://api.perplexity.ai', chave: b.perplexityKey || chave('perplexity', 'pplx'), modelo: 'sonar' };
+    if (m === 'groq') return { tipo: 'oai', url: 'https://api.groq.com/openai/v1', chave: chave('groq'), modelo: 'llama-3.3-70b-versatile' };
+    if (m === 'openai') return { tipo: 'oai', url: 'https://api.openai.com/v1', chave: chave('openai'), modelo: 'gpt-4o-mini' };
+    if (m === 'anthropic' || m === 'claude') return { tipo: 'anthropic', chave: chave('anthropic', 'claude'), modelo: b.anthropicModel || 'claude-sonnet-4-5' };
+    if (m === 'xai' || m === 'grok') return { tipo: 'oai', url: 'https://api.x.ai/v1', chave: chave('xai', 'grok'), modelo: 'grok-3-mini' };
+    if (m === 'openrouter') return { tipo: 'oai', url: 'https://openrouter.ai/api/v1', chave: chave('openrouter'), modelo: lerO('customModel', '') || 'openrouter/auto' };
+    if (m === 'mistral') return { tipo: 'oai', url: 'https://api.mistral.ai/v1', chave: chave('mistral'), modelo: 'mistral-small-latest' };
+    if (m === 'together') return { tipo: 'oai', url: 'https://api.together.xyz/v1', chave: chave('together'), modelo: 'meta-llama/Llama-3.3-70B-Instruct-Turbo' };
+    if (m === 'ollama') return { tipo: 'oai', url: (lerO('ollamaUrl', 'http://127.0.0.1:11434') + '/v1'), chave: 'ollama', modelo: b.ollamaModel || lerO('ollamaModel', 'llama3.2') };
+    const gk = chave('gemini', 'google');
+    if (!gk) { const alt = chave('custom', 'demo', 'openrouter'); if (alt) return { tipo: 'oai', url: (lerO('customUrl', '') || 'https://openrouter.ai/api/v1').replace(/\/+$/, ''), chave: alt, modelo: lerO('customModel', '') || 'openrouter/auto' }; const gq = chave('groq'); if (gq) return { tipo: 'oai', url: 'https://api.groq.com/openai/v1', chave: gq, modelo: 'llama-3.3-70b-versatile' }; }
+    return { tipo: 'gemini', chave: gk, modelo: m === 'premium' ? 'gemini-2.5-pro' : (lerO('geminiModel', '') || 'gemini-2.5-flash') };
+  }
+
+  // lê a IA aos pedaços e chama aoPedaco(texto) para cada pedaço
+  async function falarComIA(b, aoPedaco) {
+    const ia = escolherIA(b), { sistema, texto, historico } = montarPedido(b);
+    if (!ia.chave) throw new Error('Falta a chave da IA. Vá em Configurações → Chaves de API e salve a chave (Gemini grátis em aistudio.google.com, ou OpenRouter/Groq).');
+    if (!texto.trim()) throw new Error('Texto vazio.');
+    let r;
+    if (ia.tipo === 'gemini') {
+      const contents = historico.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: String(m.content || '') }] }));
+      contents.push({ role: 'user', parts: [{ text: texto }] });
+      r = await fetchOriginal('https://generativelanguage.googleapis.com/v1beta/models/' + ia.modelo + ':streamGenerateContent?alt=sse&key=' + encodeURIComponent(ia.chave), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contents, systemInstruction: sistema ? { parts: [{ text: sistema }] } : undefined }),
+      });
+    } else if (ia.tipo === 'anthropic') {
+      r = await fetchOriginal('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': ia.chave, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
+        body: JSON.stringify({ model: ia.modelo, max_tokens: 8000, stream: true, system: sistema || undefined, messages: historico.map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content || '') })).concat([{ role: 'user', content: texto }]) }) });
+    } else {
+      const messages = (sistema ? [{ role: 'system', content: sistema }] : []).concat(historico.map((m) => ({ role: m.role, content: String(m.content || '') })), [{ role: 'user', content: texto }]);
+      r = await fetchOriginal(ia.url + '/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + ia.chave }, body: JSON.stringify({ model: ia.modelo, messages, stream: true }) });
+    }
+    if (!r.ok) { let t = ''; try { t = await r.text(); } catch (e) {} let msg = t; try { const j = JSON.parse(t); msg = (j.error && (j.error.message || j.error)) || j.message || t; } catch (e) {} throw new Error('IA respondeu ' + r.status + ': ' + String(msg).slice(0, 300)); }
+    const leitor = r.body.getReader(), dec = new TextDecoder(); let buf = '', tudo = '';
+    for (;;) {
+      const { value, done } = await leitor.read(); if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i; while ((i = buf.indexOf('\n')) >= 0) {
+        const linha = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        if (!linha.startsWith('data:')) continue; const d = linha.slice(5).trim(); if (!d || d === '[DONE]') continue;
+        try {
+          const j = JSON.parse(d);
+          const p = ia.tipo === 'anthropic' ? (j.type === 'content_block_delta' && j.delta && j.delta.text) || '' : ia.tipo === 'gemini' ? ((j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || []).map((x) => x.text || '').join('') : ((j.choices && j.choices[0] && (j.choices[0].delta || j.choices[0].message)) || {}).content || '';
+          if (p) { tudo += p; aoPedaco(p); }
+        } catch (e) {}
+      }
+    }
+    return { texto: tudo, ia };
+  }
+
+  // devolve como o servidor devolvia: SSE  data: {"type":"chunk","content":"..."}
+  function respostaSSE(b, salvarHistorico) {
+    const enc = new TextEncoder();
+    const corpo = new ReadableStream({
+      async start(ctl) {
+        const mandar = (o) => ctl.enqueue(enc.encode('data: ' + JSON.stringify(o) + '\n\n'));
+        try {
+          const { texto, ia } = await falarComIA(b, (p) => mandar({ type: 'chunk', content: p, text: p, delta: p }));
+          if (salvarHistorico && texto) { const h = lerT('ai-history'); h.unshift({ id: novoId(), action: b.action || 'chat', input: String(b.text || b.prompt || '').slice(0, 300), result: texto, model: ia.modelo, createdAt: agora() }); gravarT('ai-history', h.slice(0, 50)); }
+          mandar({ type: 'done', done: true });
+        } catch (e) { mandar({ type: 'error', message: e.message, error: e.message }); }
+        ctl.close();
+      },
+    });
+    return new Response(corpo, { status: 200, headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache' } });
+  }
+
+  // ───────── CRUD genérico (cada assunto na sua tabela) ─────────
+  const TABELAS = ['ementas', 'snippets', 'custom-actions', 'ai-history', 'prompt-templates', 'doc-templates', 'processos', 'prazos', 'tags', 'tramitacao/clientes', 'tramitacao/notas', 'tramitacao/publicacoes', 'djen/clientes'];
+  function crud(caminho, metodo, b) {
+    for (const t of TABELAS) {
+      if (caminho !== '/api/' + t && !caminho.startsWith('/api/' + t + '/')) continue;
+      const resto = caminho.slice(('/api/' + t).length).replace(/^\//, ''); const id = decodeURIComponent(resto.split('/')[0] || '');
+      let lista = lerT(t);
+      if (metodo === 'GET') { if (!id) return json(lista); const it = lista.find((x) => String(x.id) === id); return it ? json(it) : erro('não encontrado', 404); }
+      if (metodo === 'POST' && !id) { const it = Object.assign({ id: novoId(), createdAt: agora() }, b || {}); lista.unshift(it); gravarT(t, lista); return json(it, 201); }
+      if ((metodo === 'PATCH' || metodo === 'PUT' || metodo === 'POST') && id) {
+        const i = lista.findIndex((x) => String(x.id) === id); if (i < 0) return erro('não encontrado', 404);
+        const extra = resto.split('/')[1]; if (extra === 'status' || extra === 'lida') lista[i][extra === 'lida' ? 'lida' : 'status'] = b && b.status != null ? b.status : true;
+        else lista[i] = Object.assign({}, lista[i], b || {}, { id: lista[i].id, updatedAt: agora() });
+        gravarT(t, lista); return json(lista[i]);
+      }
+      if (metodo === 'DELETE' && id) { gravarT(t, lista.filter((x) => String(x.id) !== id)); return json({ ok: true, success: true }); }
+      return erro('método ' + metodo + ' não usado em /api/' + t, 405);
+    }
+    return null;
+  }
+
+  // ───────── ler arquivos no aparelho ─────────
+  const carregados = {};
+  function script(url, nome) {
+    if (window[nome]) return Promise.resolve(window[nome]);
+    return carregados[url] || (carregados[url] = new Promise((ok, falha) => { const s = document.createElement('script'); s.src = url; s.onload = () => ok(window[nome]); s.onerror = () => falha(new Error('sem internet para carregar o leitor (' + nome + ')')); document.head.appendChild(s); }));
+  }
+  async function lerArquivo(f) {
+    const n = (f.name || '').toLowerCase();
+    if (n.endsWith('.pdf')) {
+      const pdfjs = await script('https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js', 'pdfjsLib');
+      pdfjs.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
+      const doc = await pdfjs.getDocument({ data: await f.arrayBuffer() }).promise; let t = '';
+      for (let i = 1; i <= doc.numPages; i++) { const pg = await doc.getPage(i); const c = await pg.getTextContent(); t += c.items.map((x) => x.str + (x.hasEOL ? '\n' : ' ')).join('') + '\n\n'; }
+      return { text: t.trim(), pages: doc.numPages };
+    }
+    if (n.endsWith('.docx')) { const m = await script('https://cdn.jsdelivr.net/npm/mammoth@1.8.0/mammoth.browser.min.js', 'mammoth'); const r = await m.extractRawText({ arrayBuffer: await f.arrayBuffer() }); return { text: r.value, pages: 0 }; }
+    let t = await f.text();
+    if (/\.(html?|xml)$/.test(n)) { const d = new DOMParser().parseFromString(t, n.endsWith('.xml') ? 'text/xml' : 'text/html'); t = (d.body || d.documentElement).textContent || ''; }
+    if (n.endsWith('.rtf')) t = t.replace(/\\par[d]?/g, '\n').replace(/\{\*?\\[^{}]+}|[{}]|\\\n?[A-Za-z]+\n?(?:-?\d+)?[ ]?/g, '');
+    return { text: t, pages: 0 };
+  }
+
+  // ───────── jurisprudência (DataJud CNJ) ─────────
+  const CHAVE_DATAJUD_PUBLICA = 'cDZHYzlZa0JadVREZDJCendQbXY6SkJlTzNjLV9TRENyQk1RdnFKZGRQdw==';
+  const INDICES = { STJ: 'api_publica_stj', STF: 'api_publica_stf', TST: 'api_publica_tst', TSE: 'api_publica_tse', STM: 'api_publica_stm', 'TRF1': 'api_publica_trf1', 'TRF2': 'api_publica_trf2', 'TRF3': 'api_publica_trf3', 'TRF4': 'api_publica_trf4', 'TRF5': 'api_publica_trf5', 'TRF6': 'api_publica_trf6', 'TJMG': 'api_publica_tjmg', 'TJSP': 'api_publica_tjsp', 'TJ-SP': 'api_publica_tjsp', 'TJ-MG': 'api_publica_tjmg' };
+  async function postarFora(url, headers, corpo) {
+    const CH = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.CapacitorHttp;
+    if (CH) { const r = await CH.post({ url, headers, data: corpo }); return r.data; } // no APK: sem bloqueio do navegador
+    const r = await fetchOriginal(url, { method: 'POST', headers, body: JSON.stringify(corpo) }); if (!r.ok) throw new Error('DataJud ' + r.status); return r.json();
+  }
+  async function buscarJuris(b) {
+    const q = b.query || b.termo || b.q || ''; const tribs = (b.tribunais && b.tribunais.length ? b.tribunais : [b.tribunal || 'STJ']).map((t) => String(t).toUpperCase());
+    const k = b.datajudKey || chave('datajud') || CHAVE_DATAJUD_PUBLICA; const res = [];
+    for (const t of tribs) {
+      const ind = INDICES[t] || ('api_publica_' + t.toLowerCase().replace(/[^a-z0-9]/g, ''));
+      const d = await postarFora('https://api-publica.datajud.cnj.jus.br/' + ind + '/_search', { 'Content-Type': 'application/json', Authorization: 'APIKey ' + k }, { size: b.tamanho || 10, from: ((b.pagina || 1) - 1) * (b.tamanho || 10), query: /^\d[\d.\-]{14,}$/.test(q) ? { match: { numeroProcesso: q.replace(/\D/g, '') } } : { query_string: { query: q || '*' } } });
+      ((d && d.hits && d.hits.hits) || []).forEach((h) => res.push(Object.assign({ tribunal: t, fonte: 'DataJud CNJ' }, h._source)));
+    }
+    return { resultados: res, results: res, total: res.length };
+  }
+
+  // ───────── a portaria: cada rota ─────────
+  async function atender(caminho, metodo, b, original) {
+    // saúde / status
+    if (/^\/api\/(health|export\/health)$/.test(caminho)) return json({ status: 'ok', ok: true, modo: 'sem servidor', porteiro: VERSAO });
+    if (/^\/api\/status(\/.*)?$/.test(caminho) || caminho === '/api/settings/system-status') return json({ ok: true, servidor: 'porteiro (dentro do app)', banco: 'aparelho', ia: !!(chave('gemini', 'google', 'custom', 'openrouter', 'groq', 'openai')), porteiro: VERSAO });
+    if (caminho === '/api/settings/app-info') return json({ version: VERSAO, nodeVersion: 'sem servidor', platform: navigator.platform, uptime: Math.round(performance.now() / 1000), memoryMB: 0, databaseUrl: false });
+    if (caminho === '/api/settings/db-status' || caminho === '/api/status/banco') return json({ connected: false, conectado: false, modo: 'aparelho', message: 'Sem banco: os dados ficam guardados neste aparelho.' });
+    // chaves
+    if (caminho === '/api/settings/keys' && metodo === 'GET') { const c = chaves(); return json(Object.keys(c).map((n) => ({ name: n, nome: n, value: mascarar(c[n]), masked: mascarar(c[n]), configured: !!c[n] }))); }
+    if (caminho === '/api/settings/keys' && metodo === 'POST') { const c = chaves(); const v = b.value || b.valor || b.apiKey || (b.key && !b.name && /^(AIza|gsk_|sk-|pplx-|xai-|together-)/.test(b.key) ? b.key : ''); const n = b.name || b.nome || (b.key !== v && b.key) || b.chave || provedorDaChave(v) || 'custom'; if (!n) return erro('falta o nome da chave'); c[n] = v || ''; gravarO('chaves', c); return json({ ok: true, success: true, name: n }); }
+    if (caminho.startsWith('/api/settings/keys/') && metodo === 'DELETE') { const c = chaves(); delete c[decodeURIComponent(caminho.split('/').pop())]; gravarO('chaves', c); return json({ ok: true }); }
+    if (caminho === '/api/settings/ai-config') { if (metodo === 'GET') return json(lerO('aiConfig', {})); gravarO('aiConfig', Object.assign(lerO('aiConfig', {}), b)); ['customUrl', 'customModel', 'geminiModel', 'systemPrompt', 'modeloPadrao'].forEach((k) => { if (b[k] != null) gravarO(k, b[k]); }); if (b.customKey) { const c = chaves(); c.custom = b.customKey; gravarO('chaves', c); } return json({ ok: true }); }
+    if (/^\/api\/settings\/(tts|doc-template|template)$/.test(caminho)) { const k = caminho.split('/').pop(); if (metodo === 'GET') return json(lerO(k, {})); gravarO(k, b); return json({ ok: true }); }
+    // senha / login (no aparelho não precisa: está sempre "entrado")
+    if (/^\/api\/(settings\/(password|app-password)|auth\/check|auth\/escritorio\/check)$/.test(caminho) && metodo === 'GET') return json({ configured: false, hasPassword: false, authenticated: true, ok: true, logado: true });
+    if (/^\/api\/(settings\/(login|logout|password|app-password)|auth\/logout)$/.test(caminho)) return json({ ok: true, success: true, authenticated: true });
+    // manual 1.4: conta (no aparelho: um usuário só, sempre entrado)
+    if (/^\/api\/auth\/(register|login|refresh)$/.test(caminho)) { const u = Object.assign(lerO('usuario', { id: 'local', nome: 'Advogado' }), b.nome || b.name ? { nome: b.nome || b.name } : {}, b.email ? { email: b.email } : {}); delete u.senha; delete u.password; gravarO('usuario', u); return json({ ok: true, token: 'aparelho', user: u, usuario: u }); }
+    if (caminho === '/api/auth/me' || caminho === '/api/auth/escritorio/perfil') return json(Object.assign({ id: 'local', nome: 'Advogado' }, lerO('usuario', {})));
+    if (caminho === '/api/prazos/alertas') { const lim = Date.now() + 48 * 3600e3; return json(lerT('prazos').filter((p) => { const d = Date.parse(p.dataLimite || p.data || p.prazo || ''); return d && d <= lim && p.status !== 'cumprido'; })); }
+    if (/^\/api\/(prazos\/notificar|fcm\/subscribe|prazos\/fcm\/token)$/.test(caminho)) return json({ ok: true, aviso: 'Aviso no celular (push) precisa de servidor; os prazos ficam salvos aqui.' });
+    // IA aos pedaços
+    if (/^\/api\/(ai\/(process|stream|refine|code|code-refine|chat)|chat|code-assistant)$/.test(caminho)) return respostaSSE(b, /process|stream/.test(caminho));
+    if (/^\/api\/ai\/(voice-query|translate|analyze-risk|suggest-actions)$/.test(caminho) || caminho === '/api/ai') {
+      const extra = { 'voice-query': 'Responda de forma curta, como numa conversa.', translate: 'Traduza o texto.', 'analyze-risk': 'Analise os riscos contratuais.', 'suggest-actions': 'Sugira as próximas ações processuais.' }[caminho.split('/').pop()] || '';
+      const { texto } = await falarComIA(Object.assign({}, b, { system: [b.system, extra].filter(Boolean).join('\n') }), () => {});
+      return json({ text: texto, result: texto, response: texto, content: texto });
+    }
+    if (caminho === '/api/ai/models') { const ia = escolherIA(b); return json({ models: [ia.modelo], modelos: [ia.modelo] }); }
+    // ler arquivo
+    if (caminho === '/api/upload/extract-text' || caminho === '/api/upload' || caminho === '/api/previdenciario/extrair') {
+      let fs = [];
+      if (b instanceof FormData) fs = [...b.getAll('files[]'), ...b.getAll('files'), ...b.getAll('file')].filter((x) => x && x.name);
+      if (!fs.length) return erro('nenhum arquivo recebido');
+      const partes = []; let pages = 0;
+      for (const f of fs) { const r = await lerArquivo(f); partes.push(r.text); pages += r.pages; }
+      return json({ text: partes.join('\n\n'), texto: partes.join('\n\n'), filename: fs[0].name, pages });
+    }
+    // jurisprudência
+    if (/^\/api\/(jurisprudencia\/(buscar|search)|datajud\/consulta)$/.test(caminho)) { try { return json(await buscarJuris(b)); } catch (e) { return erro('A busca no DataJud foi bloqueada pelo navegador (CORS). No APK ela funciona direto. Detalhe: ' + e.message, 502); } }
+    // ollama (roda no próprio aparelho/PC)
+    if (caminho === '/api/ollama/status') { try { const r = await fetchOriginal(lerO('ollamaUrl', 'http://127.0.0.1:11434') + '/api/tags'); const j = await r.json(); return json({ ok: true, rodando: true, running: true, models: (j.models || []).map((m) => m.name) }); } catch (e) { return json({ ok: false, rodando: false, running: false }); } }
+    // Word (.docx) gerado no aparelho, com margens ABNT
+    if (/^\/api\/(export\/docx|settings\/docx|export\/word-with-template)$/.test(caminho)) {
+      const h = b.html || b.content || b.conteudo || b.texto || '';
+      if (!h) return erro('nenhum conteúdo para o Word');
+      const lib = await script('https://cdn.jsdelivr.net/npm/html-docx-js@0.3.1/dist/html-docx.js', 'htmlDocx');
+      const doc = '<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{font-family:"Times New Roman";font-size:12pt;line-height:1.5}p{text-align:justify}</style></head><body>' + h + '</body></html>';
+      const blob = lib.asBlob(doc, { margins: { top: 1701, left: 1701, right: 1134, bottom: 1134 } });
+      return new Response(blob, { status: 200, headers: { 'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'Content-Disposition': 'attachment; filename="' + (b.filename || b.nome || 'documento') + '.docx"' } });
+    }
+    // texto de um site
+    if (caminho === '/api/import/url') {
+      const alvo = b.url || b.link; if (!alvo) return erro('falta o endereço (url)');
+      const CH = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.CapacitorHttp;
+      let h = '';
+      try { if (CH) h = String((await CH.get({ url: alvo })).data || ''); else h = await (await fetchOriginal(alvo)).text(); }
+      catch (e) { return erro('O navegador bloqueou a leitura deste site (CORS). No APK funciona.', 502); }
+      const d = new DOMParser().parseFromString(h, 'text/html'); d.querySelectorAll('script,style,noscript').forEach((x) => x.remove());
+      return json({ text: (d.body ? d.body.innerText || d.body.textContent : '').replace(/\n{3,}/g, '\n\n').trim(), title: d.title, url: alvo });
+    }
+    // dados (CRUD)
+    const c = crud(caminho, metodo, b); if (c) return c;
+    // ainda não convertida: erro ESCRITO (não trava a tela com HTML)
+    return erro('Esta parte ainda não funciona sem servidor (' + metodo + ' ' + caminho + '). Ela precisa ser convertida pelo manual.', 501);
+  }
+
+  async function lerCorpo(input, init) {
+    const corpo = init && init.body != null ? init.body : (input instanceof Request ? await input.clone().text().catch(() => '') : '');
+    if (corpo instanceof FormData) return corpo;
+    if (typeof corpo === 'string' && corpo) { try { return JSON.parse(corpo); } catch (e) { return { text: corpo }; } }
+    if (corpo instanceof Blob) { try { return JSON.parse(await corpo.text()); } catch (e) { return {}; } }
+    if (corpo && typeof corpo === 'object' && !(corpo instanceof ArrayBuffer)) return corpo;
+    return {};
+  }
+
+  if (!window.__SK_PORTEIRO_SO_FUNCOES) window.fetch = async function (input, init) {
+    let url = typeof input === 'string' ? input : input instanceof URL ? input.href : (input && input.url) || '';
+    let u; try { u = new URL(url, location.href); } catch (e) { return fetchOriginal(input, init); }
+    const mesmoLugar = u.origin === location.origin || u.protocol === 'file:' || /^(capacitor|http):\/\/localhost$/.test(u.origin) || /replit\.(app|dev)$/.test(u.hostname);
+    const i = u.pathname.indexOf('/api/');
+    if (!mesmoLugar || i < 0) return fetchOriginal(input, init);
+    const caminho = u.pathname.slice(i).replace(/\/+$/, '') || '/api';
+    const metodo = ((init && init.method) || (input instanceof Request ? input.method : 'GET') || 'GET').toUpperCase();
+    try {
+      const b = metodo === 'GET' || metodo === 'HEAD' ? Object.fromEntries(u.searchParams) : await lerCorpo(input, init);
+      const r = await atender(caminho, metodo, b, input);
+      anotar(metodo, caminho, r.status); return r;
+    } catch (e) { anotar(metodo, caminho, 'erro: ' + e.message); return erro(e.message, 500); }
+  };
+
+  // EventSource para /api/... (algumas telas usam) → avisa em vez de travar
+  window.__SK_PORTEIRO = { VERSAO, LOG, chaves: { salvar(n, v) { const c = chaves(); c[n] = v; gravarO('chaves', c); }, lista: () => Object.keys(chaves()) }, atender };
+  try { console.info('🚪 ' + VERSAO + ' ligado: as rotas /api/ são respondidas dentro do app.'); } catch (e) {}
+})();
+
+</script>
+<style>
+:root{--bg:#f6f8fa;--pa:#fff;--fg:#1f2328;--mut:#57606a;--li:#d0d7de;--az:#0969da;--azc:#ddf4ff;--ok:#1a7f37;--er:#cf222e;color-scheme:light}
+html,body{overscroll-behavior:none}*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,Segoe UI,Roboto,sans-serif}
+button,input,select,textarea{font:inherit;color:var(--fg)}
+button{padding:8px 12px;border-radius:10px;border:1px solid var(--li);background:var(--pa);cursor:pointer}
+button:disabled{opacity:.5}
+.forte{background:var(--az);border-color:var(--az);color:#fff}
+.peq{padding:4px 9px;font-size:13px}
+input,select,textarea{width:100%;padding:9px;border-radius:10px;border:1px solid var(--li);background:#fff}
+textarea{resize:vertical}
+header{position:sticky;top:0;z-index:5;background:var(--pa);border-bottom:1px solid var(--li);padding:6px 10px;display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+header h1{font-size:17px;margin:0;flex:1 1 auto}
+header .bts{display:flex;gap:4px}header .bts button{padding:5px 8px;font-size:15px}
+header .st{flex:1 1 100%;font-size:12px;color:var(--mut)}
+main{max-width:820px;margin:0 auto;padding:10px}
+.card{background:var(--pa);border:1px solid var(--li);border-radius:12px;padding:12px;margin-bottom:10px}
+.card h2{font-size:15px;margin:0 0 8px}
+.mut{color:var(--mut);font-size:13px}
+.lin{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{padding:6px 11px;border-radius:999px;font-size:14px}
+.chip.on{background:var(--azc);border-color:var(--az);color:var(--az);font-weight:600}
+.regra{display:flex;gap:8px;align-items:flex-start;padding:7px 4px;border-bottom:1px solid #eef1f4}
+.regra input{width:auto;margin-top:4px}
+.regra .t{flex:1;min-width:0}.regra .t b{display:block}.regra .t span{font-size:12.5px;color:var(--mut);display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#saida{white-space:pre-wrap;overflow-wrap:anywhere;min-height:60px;font-size:15.5px}
+#saida.erro{color:var(--er)}
+.painel{position:fixed;inset:0;z-index:20;background:var(--pa);display:flex;flex-direction:column}
+.painel[hidden]{display:none}
+.pcab{display:flex;gap:8px;align-items:center;padding:8px 10px;border-bottom:1px solid var(--li)}.pcab b{flex:1}
+.pcorpo{flex:1;overflow:auto;padding:10px}
+#mic.grav,#micP.grav{background:var(--er);border-color:var(--er);color:#fff}
+#aviso{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);background:#1f2328;color:#fff;padding:9px 14px;border-radius:10px;display:none;z-index:50;max-width:92vw;font-size:14px}
+</style></head><body>
+<header>
+ <h1>📝 Gerador de Texto</h1>
+ <div class="bts"><button id="bHist" title="Textos gerados">🗂</button><button id="bVoz" title="Ler o resultado em voz alta">🔇</button><button id="bCfg" title="Chave, voz e backup">⚙️</button><button id="bAjuda">❓</button></div>
+ <div class="st" id="st"></div>
+</header>
+<main>
+<div class="card">
+ <h2>1️⃣ O processo ou o texto</h2>
+ <textarea id="texto" rows="6" placeholder="Cole aqui, ou toque 📎 para importar PDF / Word / TXT"></textarea>
+ <div class="lin"><button id="bImp">📎 Importar arquivo</button><input type="file" id="fImp" accept=".pdf,.docx,.txt,.md,.html,.htm" multiple hidden><button id="mic" title="Falar">🎤</button><button id="bLimparT">🧹</button><span class="mut" id="tTam"></span></div>
+</div>
+
+<div class="card">
+ <h2>2️⃣ O que fazer</h2>
+ <div class="chips" id="acoes"></div>
+ <div class="lin"><button class="peq" id="bNovaAcao">➕ Ação minha</button></div>
+</div>
+
+<div class="card">
+ <h2>3️⃣ Regras <span class="mut">(opcional — marque uma, duas ou todas; elas valem JUNTAS)</span></h2>
+ <div id="regras"></div>
+ <div class="lin"><button class="peq" id="bNovaRegra">➕ Nova regra</button><button class="peq" id="bNenhuma">○ Nenhuma (livre)</button><button class="peq" id="bTodas">● Todas</button></div>
+</div>
+
+<div class="card">
+ <h2>4️⃣ Pedido extra <span class="mut">(opcional)</span></h2>
+ <div class="lin" style="margin:0"><input id="extra" placeholder="Ex.: foque no período de 2018 a 2020" style="flex:1"><button id="micP" title="Falar o pedido">🎤</button></div>
+ <div class="lin"><button class="forte" id="bGerar" style="flex:1 1 auto;padding:11px">➤ Gerar</button><button id="bParar" hidden>⏹ Parar</button></div>
+ <p class="mut" id="previa" style="margin:0"></p>
+</div>
+
+<div class="card" id="cRes" hidden>
+ <h2>📄 Resultado</h2>
+ <div id="saida"></div>
+ <div class="lin"><button class="peq" id="rCp">📋 Copiar</button><button class="peq" id="rWord">📄 Word</button><button class="peq" id="rTxt">⬇ .txt</button><button class="peq" id="rOuvir">🔊 Ouvir</button><button class="peq" id="rUsar" title="Usa este resultado como texto de entrada (para refinar)">↩ Usar como texto</button></div>
+</div>
+</main>
+
+<div class="painel" id="pRegra" hidden>
+ <div class="pcab"><b id="rgTit">Regra</b><button id="rgX">✕</button></div>
+ <div class="pcorpo" style="max-width:720px">
+  <p class="mut" style="margin-top:0">Escreva a regra do seu jeito. Ex.: "Use linguagem simples", "Cite sempre o artigo da lei", "Formato: tópicos curtos", "Petição para o JEF da 6ª Região".</p>
+  <input id="rgNome" placeholder="Nome curto (ex.: Linguagem simples)">
+  <textarea id="rgTexto" rows="9" placeholder="O texto da regra" style="margin-top:8px"></textarea>
+  <div class="lin"><button class="forte" id="rgSalvar">💾 Salvar</button><button id="rgApagar">🗑 Apagar</button></div>
+ </div>
+</div>
+
+<div class="painel" id="pHist" hidden>
+ <div class="pcab"><b>🗂 Textos gerados</b><button id="hX">✕</button></div>
+ <div class="pcorpo" id="hLista"></div>
+</div>
+
+<div class="painel" id="pCfg" hidden>
+ <div class="pcab"><b>⚙️ Ajustes</b><button id="cX">✕</button></div>
+ <div class="pcorpo" style="max-width:720px">
+  <div class="card"><h2>🔑 Chave da IA <span class="mut" id="kst"></span></h2>
+   <p class="mut">Fica só neste aparelho. Nunca cole a chave em conversas. Gemini (AIza / AQ.), Groq (gsk_), OpenRouter (sk-or-), Claude (sk-ant-, usa o Haiku). Sem chave: Ollama.</p>
+   <input id="chave" type="password" placeholder="Cole a chave" autocomplete="off">
+   <div class="lin"><button class="forte" id="bChave">💾 Guardar</button><button id="bApagaCh">🗑 Apagar chaves</button></div>
+   <p class="mut" style="margin:8px 0 2px">Qual IA usar</p>
+   <select id="modelo"><option value="economico">Automático (pela chave)</option><option value="premium">Gemini Pro (mais forte; chave grátis pode não ter cota)</option><option value="groq">Groq</option><option value="openrouter">OpenRouter</option><option value="anthropic">Claude Haiku</option><option value="ollama">Ollama (no aparelho/PC)</option></select>
+  </div>
+  <div class="card"><h2>🔊 Voz</h2>
+   <select id="voz"></select>
+   <p class="mut">🗣 = voz Francisco do terminal/programa do PC (127.0.0.1:7790) · 🌐 = voz da Microsoft pela internet · 📱 = voz do aparelho. Se uma não responder, uso a próxima.</p>
+   <label class="mut" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="micIA" style="width:auto"> 🎤 A IA entende a fala (para APK/PC, onde o microfone do aparelho não funciona). Usa a chave Groq ou Gemini.</label>
+  </div>
+  <div class="card"><h2>💾 Backup</h2>
+   <p class="mut">Leva regras, ações suas e textos gerados. <b>As chaves NÃO vão.</b> Importar soma ao que já tem.</p>
+   <div class="lin"><button class="forte" id="bExp">⬇ Exportar</button><button id="bImpBk">⬆ Importar</button><input type="file" id="fBk" accept=".json" hidden></div>
+  </div>
+ </div>
+</div>
+
+<div class="painel" id="pAjuda" hidden>
+ <div class="pcab"><b>❓ Como usar</b><button id="aX">✕</button></div>
+ <div class="pcorpo" style="max-width:720px">
+  <ol>
+   <li><b>1️⃣</b> Cole o texto ou <b>📎 importe</b> o processo (PDF, Word, TXT). Pode falar 🎤.</li>
+   <li><b>2️⃣</b> Escolha <b>o que fazer</b>: Resumir, Analisar, Minuta… ou <b>💬 Livre</b> (sem instrução nenhuma). Pode criar uma <b>➕ Ação sua</b>.</li>
+   <li><b>3️⃣ Regras</b> (opcional): crie as suas e marque <b>uma, duas ou todas</b> — as marcadas valem <b>juntas</b>. Nenhuma marcada = livre. Toque no nome da regra para editar.</li>
+   <li><b>4️⃣</b> Se quiser, escreva um pedido extra e toque <b>➤ Gerar</b>.</li>
+   <li>No resultado: <b>📋 Copiar</b>, <b>📄 Word</b> (margens ABNT), <b>⬇ .txt</b>, <b>🔊 Ouvir</b>, <b>↩ Usar como texto</b> (para refinar em cima).</li>
+  </ol>
+  <p>Embaixo do ➤ aparece quanto vai para a IA (📏). Tudo se salva sozinho no aparelho. A regra "Não inventar jurisprudência" vem pronta e marcada.</p>
+  <p class="mut">Gerador de Texto 22/12-A · um arquivo só · sem servidor.</p>
+ </div>
+</div>
+<div id="aviso"></div>
+
+<script>
+(function(){'use strict';
+const $=s=>document.querySelector(s),P=window.__SK_PORTEIRO,esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const G={get(k,d){try{const v=localStorage.getItem('gtx:'+k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){try{localStorage.setItem('gtx:'+k,JSON.stringify(v))}catch(e){aviso('⚠ Memória cheia: exporte o backup e apague textos antigos.')}}};
+function aviso(t,ms){const a=$('#aviso');a.textContent=t;a.style.display='block';clearTimeout(aviso.t);aviso.t=setTimeout(()=>a.style.display='none',ms||3500)}
+/* ---------- ações ---------- */
+const ACOES=[['livre','💬 Livre'],['resumir','📋 Resumir'],['analisar','🔍 Analisar'],['minuta','📝 Minuta'],['revisar','🧐 Revisar'],['refinar','✨ Refinar'],['simplificar','🗣️ Para o cliente'],['corrigir','✏️ Corrigir'],['lacunas','🕳️ O que falta']];
+let minhasAcoes=G.get('acoes',[]),acao=G.get('acao','resumir');
+function pintarAcoes(){$('#acoes').innerHTML=ACOES.map(([id,n])=>'<button class="chip'+(acao===id?' on':'')+'" data-a="'+id+'">'+n+'</button>').join('')+minhasAcoes.map(a=>'<button class="chip'+(acao===a.id?' on':'')+'" data-a="'+a.id+'">⭐ '+esc(a.nome)+' <span data-del="'+a.id+'" style="color:var(--er)">✕</span></button>').join('');previa()}
+$('#acoes').onclick=e=>{const d=e.target.closest('[data-del]');if(d){const a=minhasAcoes.find(x=>x.id===d.dataset.del);if(a&&confirm('Apagar a ação "'+a.nome+'"?')){minhasAcoes=minhasAcoes.filter(x=>x!==a);G.set('acoes',minhasAcoes);if(acao===a.id)acao='livre'}pintarAcoes();return}const b=e.target.closest('[data-a]');if(!b)return;acao=b.dataset.a;G.set('acao',acao);pintarAcoes()};
+$('#bNovaAcao').onclick=()=>{const nome=(prompt('Nome da ação (ex.: Contestação trabalhista):')||'').trim();if(!nome)return;const t=(prompt('O que a IA deve fazer com o texto?','Redija uma '+nome.toLowerCase()+' completa com base no texto.')||'').trim();if(!t)return;const a={id:'m'+Date.now(),nome,texto:t};minhasAcoes.push(a);G.set('acoes',minhasAcoes);acao=a.id;G.set('acao',acao);pintarAcoes()};
+/* ---------- regras (uma, duas ou todas — valem juntas) ---------- */
+let regras=G.get('regras',null);if(!regras){regras=[{id:'r0',nome:'⚖️ Não inventar jurisprudência',texto:'Nunca invente jurisprudência, súmula, número de processo, relator ou data. Se não tiver certeza, diga que não sabe e indique onde conferir (site do tribunal).',on:true}];G.set('regras',regras)}
+function pintarRegras(){$('#regras').innerHTML=regras.length?regras.map(r=>'<div class="regra"><input type="checkbox" data-on="'+r.id+'"'+(r.on?' checked':'')+'><div class="t" data-ed="'+r.id+'"><b>'+esc(r.nome)+'</b><span>'+esc(r.texto)+'</span></div></div>').join(''):'<p class="mut">Nenhuma regra. Toque ➕ Nova regra.</p>';previa()}
+$('#regras').onchange=e=>{const c=e.target.closest('[data-on]');if(!c)return;const r=regras.find(x=>x.id===c.dataset.on);r.on=c.checked;G.set('regras',regras);previa()};
+let rgAtual=null;
+function editarRegra(r){rgAtual=r;$('#rgTit').textContent=r?'✏️ Editar regra':'➕ Nova regra';$('#rgNome').value=r?r.nome:'';$('#rgTexto').value=r?r.texto:'';$('#rgApagar').hidden=!r;$('#pRegra').hidden=false}
+$('#regras').onclick=e=>{const d=e.target.closest('[data-ed]');if(d)editarRegra(regras.find(x=>x.id===d.dataset.ed))};
+$('#bNovaRegra').onclick=()=>editarRegra(null);$('#rgX').onclick=()=>$('#pRegra').hidden=true;
+$('#rgSalvar').onclick=()=>{const n=$('#rgNome').value.trim(),t=$('#rgTexto').value.trim();if(!n||!t)return aviso('Escreva o nome e o texto da regra.');if(rgAtual){rgAtual.nome=n;rgAtual.texto=t}else regras.push({id:'r'+Date.now(),nome:n,texto:t,on:true});G.set('regras',regras);$('#pRegra').hidden=true;pintarRegras()};
+$('#rgApagar').onclick=()=>{if(!rgAtual||!confirm('Apagar a regra "'+rgAtual.nome+'"?'))return;regras=regras.filter(x=>x!==rgAtual);G.set('regras',regras);$('#pRegra').hidden=true;pintarRegras()};
+$('#bNenhuma').onclick=()=>{regras.forEach(r=>r.on=false);G.set('regras',regras);pintarRegras()};
+$('#bTodas').onclick=()=>{regras.forEach(r=>r.on=true);G.set('regras',regras);pintarRegras()};
+/* ---------- montar o pedido ---------- */
+function sistema(){const rs=regras.filter(r=>r.on);return rs.length?'REGRAS (siga TODAS juntas):\n'+rs.map((r,i)=>(i+1)+'. '+r.texto).join('\n'):''}
+function instrucaoMinha(){const m=minhasAcoes.find(x=>x.id===acao);return m?m.texto:''}
+function previa(){const t=$('#texto').value,ex=$('#extra').value;const total=t.length+ex.length+sistema().length+instrucaoMinha().length+(acao!=='livre'&&!instrucaoMinha()?250:0)+(acao!=='livre'?200:0);
+ $('#tTam').textContent=t?Math.round(t.length/4).toLocaleString('pt-BR')+' tokens de texto':'';
+ $('#previa').textContent=t||ex?'📏 vai ~'+Math.round(total/4).toLocaleString('pt-BR')+' tokens para a IA · regras marcadas: '+regras.filter(r=>r.on).length:''}
+['texto','extra'].forEach(i=>$('#'+i).addEventListener('input',()=>{previa();G.set('rasc-'+i,$('#'+i).value)}));
+$('#texto').value=G.get('rasc-texto','');$('#extra').value=G.get('rasc-extra','');
+$('#bLimparT').onclick=()=>{if($('#texto').value&&!confirm('Limpar o texto?'))return;$('#texto').value='';G.set('rasc-texto','');previa()};
+/* ---------- importar processo ---------- */
+$('#bImp').onclick=()=>$('#fImp').click();
+$('#fImp').onchange=async e=>{const fs=[...e.target.files];e.target.value='';if(!fs.length)return;aviso('⏳ Lendo '+fs.length+' arquivo(s)…',8000);
+ try{const fd=new FormData();fs.forEach(f=>fd.append('files',f));const r=await P.atender('/api/upload/extract-text','POST',fd);const j=await r.json();if(j.error)throw new Error(j.error);
+  $('#texto').value=($('#texto').value?$('#texto').value+'\n\n':'')+j.text;G.set('rasc-texto',$('#texto').value);previa();aviso('📎 Lido: '+fs.map(f=>f.name).join(', ')+(j.pages?' · '+j.pages+' página(s)':''))}
+ catch(er){aviso('❌ '+(/Failed to fetch|carregar/i.test(er.message)?'para ler PDF/Word a 1ª vez precisa de internet':er.message),7000)}};
+/* ---------- gerar ---------- */
+let parar=null,resultado=G.get('ultimo','');
+function explicar(m){m=String(m||'');if(/Failed to fetch|NetworkError|Load failed/i.test(m))return 'Sem internet (confira o Wi-Fi), ou o lugar onde abriu bloqueou a saída. Abra no Chrome.';return m}
+$('#bGerar').onclick=async()=>{const t=$('#texto').value.trim(),ex=$('#extra').value.trim();if(!t&&!ex)return aviso('Cole ou importe um texto (1️⃣), ou escreva um pedido (4️⃣).');if(parar)return;
+ if(!P.chaves.lista().length&&$('#modelo').value!=='ollama'){abrir('#pCfg');return aviso('Ponha uma chave primeiro.')}
+ const minha=instrucaoMinha(),sis=[sistema(),minha].filter(Boolean).join('\n\n');
+ const corpo={semAviso:true,model:$('#modelo').value,text:(t?t:'')+(ex?(t?'\n\nPEDIDO: ':'')+ex:''),system:sis};if(acao!=='livre'&&!minha)corpo.action=acao;if(corpo.model==='anthropic')corpo.anthropicModel='claude-haiku-5-5';
+ $('#cRes').hidden=false;const s=$('#saida');s.classList.remove('erro');s.textContent='⏳ gerando…';$('#bGerar').hidden=true;$('#bParar').hidden=false;let resp='',cancelado=false;
+ try{const r=await P.atender('/api/ai/process','POST',corpo);const rd=r.body.getReader(),dc=new TextDecoder();parar=()=>{cancelado=true;try{rd.cancel()}catch(e){}};let buf='';
+  for(;;){const{value,done}=await rd.read();if(done)break;buf+=dc.decode(value,{stream:true});let i;while((i=buf.indexOf('\n\n'))>=0){const l=buf.slice(0,i);buf=buf.slice(i+2);if(!l.startsWith('data:'))continue;let j;try{j=JSON.parse(l.slice(5))}catch(e){continue}
+   if(j.type==='chunk'){resp+=j.content;s.textContent=resp}if(j.type==='error'){s.classList.add('erro');s.textContent='❌ '+explicar(j.message)}}}}
+ catch(er){s.classList.add('erro');s.textContent='❌ '+explicar(er.message)}
+ parar=null;$('#bGerar').hidden=false;$('#bParar').hidden=true;
+ if(resp){if(cancelado)resp+='\n\n⏹ (parado)';resultado=resp;s.textContent=resp;G.set('ultimo',resp);
+  const h=G.get('hist',[]);h.unshift({id:'h'+Date.now(),q:Date.now(),acao:(ACOES.find(a=>a[0]===acao)||[0,(minhasAcoes.find(a=>a.id===acao)||{}).nome||acao])[1],titulo:(t||ex).slice(0,60).replace(/\s+/g,' '),texto:resp});G.set('hist',h.slice(0,30));
+  if(vozLigada)falar(resp);s.scrollIntoView({block:'start'})}};
+$('#bParar').onclick=()=>{if(parar)parar()};
+/* ---------- resultado ---------- */
+async function copiar(t,b){try{await navigator.clipboard.writeText(t)}catch(e){const x=document.createElement('textarea');x.value=t;document.body.appendChild(x);x.select();document.execCommand('copy');x.remove()}if(b){const o=b.textContent;b.textContent='✅';setTimeout(()=>b.textContent=o,1200)}}
+function baixar(nome,blob){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=nome;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),4000)}
+const nomeArq=()=>'texto-'+new Date().toISOString().slice(0,16).replace(/[:T]/g,'-');
+$('#rCp').onclick=()=>copiar(resultado,$('#rCp'));
+$('#rTxt').onclick=()=>baixar(nomeArq()+'.txt',new Blob([resultado],{type:'text/plain;charset=utf-8'}));
+$('#rWord').onclick=async()=>{try{aviso('⏳ Montando o Word…');const html=resultado.split(/\n{2,}/).map(p=>'<p>'+esc(p).replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>').replace(/\n/g,'<br>')+'</p>').join('');
+ const r=await P.atender('/api/export/docx','POST',{html,filename:nomeArq()});if(!r.ok)throw new Error((await r.json().catch(()=>({}))).error||'erro '+r.status);baixar(nomeArq()+'.docx',await r.blob());aviso('📄 Word baixado (margens ABNT).')}catch(er){aviso('❌ Word: '+explicar(er.message),7000)}};
+$('#rOuvir').onclick=()=>falar(resultado,true);
+$('#rUsar').onclick=()=>{$('#texto').value=resultado;G.set('rasc-texto',resultado);previa();$('#texto').scrollIntoView();aviso('↩ O resultado virou o texto. Escolha outra ação ou regra e gere de novo.')};
+if(resultado){$('#cRes').hidden=false;$('#saida').textContent=resultado}
+/* ---------- histórico ---------- */
+$('#bHist').onclick=()=>{const h=G.get('hist',[]);$('#hLista').innerHTML=h.length?h.map(x=>'<div class="regra"><div class="t" data-h="'+x.id+'"><b>'+esc(x.acao||'')+' · '+esc(x.titulo||'')+'</b><span>'+new Date(x.q).toLocaleString('pt-BR')+' · '+Math.round(x.texto.length/1000)+' mil letras</span></div><button class="peq" data-hd="'+x.id+'">🗑</button></div>').join(''):'<p class="mut">Nada ainda.</p>';abrir('#pHist')};
+$('#hLista').onclick=e=>{const d=e.target.closest('[data-hd]'),h=G.get('hist',[]);if(d){if(confirm('Apagar este texto?')){G.set('hist',h.filter(x=>x.id!==d.dataset.hd));$('#bHist').onclick()}return}const a=e.target.closest('[data-h]');if(!a)return;const x=h.find(y=>y.id===a.dataset.h);resultado=x.texto;G.set('ultimo',resultado);$('#cRes').hidden=false;$('#saida').textContent=resultado;$('#pHist').hidden=true};
+/* ---------- voz (🗣 terminal/PC → 🌐 Microsoft → 📱 aparelho) ---------- */
+let vozLigada=G.get('falar',false),tocando=null;const ss=window.speechSynthesis;
+const limpa=t=>String(t).replace(/```[\s\S]*?```/g,' ').replace(/[*_#>`|]/g,'').replace(/https?:\/\/\S+/g,'link').trim();
+const OPV=[['loc:pt-BR-FranciscoNeural','🗣 Francisco (terminal / programa do PC)'],['edge:pt-BR-FranciscaNeural','🌐 Francisca (internet)'],['edge:pt-BR-AntonioNeural','🌐 Antonio (internet)']];
+const nota=v=>{const n=(v.name+' '+v.voiceURI).toLowerCase();return(/francisc/.test(n)?60:0)+(/pt-br-x-pte/.test(n)?50:0)+(/natural|online|neural/.test(n)?30:0)+(/br/i.test(v.lang)?10:0)};
+const vozesPT=()=>ss?ss.getVoices().filter(v=>/^pt/i.test(v.lang)).sort((a,b)=>nota(b)-nota(a)):[];
+function encherVozes(){const nome=G.get('voz','');$('#voz').innerHTML=OPV.map(([v,n])=>'<option value="'+v+'"'+(nome===v?' selected':'')+'>'+n+'</option>').join('')+vozesPT().map(v=>'<option value="'+esc(v.name)+'"'+(nome===v.name?' selected':'')+'>📱 '+esc(v.name)+'</option>').join('')}
+if(ss)ss.onvoiceschanged=encherVozes;
+async function gec(){let t=Date.now()/1000+11644473600;t-=t%300;const h=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(BigInt(Math.round(t))*10000000n+'6A5AA1D4EAFF4E9FB37E23D68491D6F4'));return[...new Uint8Array(h)].map(b=>b.toString(16).padStart(2,'0')).join('').toUpperCase()}
+function edge(texto,voz){return new Promise(async(ok,no)=>{let ws,ped=[],fim=false;const id=()=>crypto.getRandomValues(new Uint32Array(4)).join('').slice(0,32).padEnd(32,'0');try{ws=new WebSocket('wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken=6A5AA1D4EAFF4E9FB37E23D68491D6F4&Sec-MS-GEC='+await gec()+'&Sec-MS-GEC-Version=1-130.0.2849.68&ConnectionId='+id())}catch(e){return no(e)}
+ ws.binaryType='arraybuffer';const tm=setTimeout(()=>{try{ws.close()}catch(e){}no(new Error('sem resposta'))},15000);const d=new Date().toString();
+ ws.onopen=()=>{ws.send('X-Timestamp:'+d+'\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}');ws.send('X-RequestId:'+id()+'\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:'+d+'Z\r\nPath:ssml\r\n\r\n<speak version=\'1.0\' xmlns=\'http://www.w3.org/2001/10/synthesis\' xml:lang=\'pt-BR\'><voice name=\''+voz+'\'>'+texto.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))+'</voice></speak>')};
+ ws.onmessage=e=>{if(typeof e.data==='string'){if(e.data.includes('Path:turn.end')){fim=true;clearTimeout(tm);ws.close();ped.length?ok(new Blob(ped,{type:'audio/mpeg'})):no(new Error('sem áudio'))}return}const u=new Uint8Array(e.data),n=(u[0]<<8)|u[1];if(new TextDecoder().decode(u.subarray(2,2+n)).includes('Path:audio'))ped.push(u.subarray(2+n))};
+ ws.onerror=()=>{clearTimeout(tm);no(new Error('bloqueada aqui'))};ws.onclose=()=>{if(!fim){clearTimeout(tm);no(new Error('fechou'))}}})}
+const local=(t,voz)=>fetch('http://127.0.0.1:7790/falar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({texto:t,voz,velocidade:'+0%',tom:'+0Hz'})}).then(r=>{if(!r.ok)throw new Error('voz '+r.status);return r.blob()});
+const tocar=b=>new Promise(ok=>{const a=new Audio(URL.createObjectURL(b));tocando=a;a.onended=a.onerror=()=>{URL.revokeObjectURL(a.src);ok()};a.play().catch(ok)});
+function calar(){if(ss)ss.cancel();if(tocando&&tocando.pause)try{tocando.pause()}catch(e){}tocando=null}
+async function falar(txt,forcar){if(!vozLigada&&!forcar)return;calar();const t=limpa(txt);if(!t)return;const nome=G.get('voz','');const partes=t.match(/[^]{1,1500}(?:[.!?\n]|$)/g)||[t];tocando=true;
+ const tentar=async f=>{for(const p of partes){if(!tocando)return;await tocar(await f(p))}};
+ try{if(nome.startsWith('loc:'))return await tentar(p=>local(p,nome.slice(4)));if(nome.startsWith('edge:'))return await tentar(p=>edge(p,nome.slice(5)))}catch(e){aviso('🔊 Essa voz não respondeu ('+e.message+'). Usei a do aparelho.')}
+ if(!ss)return;const v=vozesPT().find(x=>x.name===nome)||vozesPT()[0];(t.match(/[^.!?\n]{1,220}[.!?\n]*/g)||[t]).forEach(p=>{const u=new SpeechSynthesisUtterance(p);u.lang=v?v.lang:'pt-BR';if(v)u.voice=v;ss.speak(u)})}
+const marcaVoz=()=>{$('#bVoz').textContent=vozLigada?'🔊':'🔇'};
+$('#bVoz').onclick=()=>{vozLigada=!vozLigada;G.set('falar',vozLigada);marcaVoz();if(!vozLigada)calar();aviso(vozLigada?'🔊 Vou ler o resultado.':'🔇 Não vou ler.')};
+$('#voz').onchange=()=>{G.set('voz',$('#voz').value);falar('Esta é a voz que vai ler.',true)};
+/* ---------- 🎤 falar (microfone do aparelho; se não der, a IA escreve) ---------- */
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;let rec=null,grav=null;
+async function transcrever(blob){let k={};try{k=JSON.parse(localStorage.getItem('skp:chaves')||'{}')}catch(e){}const vs=Object.values(k).map(String);const g=vs.find(v=>/^gsk_/.test(v))||'',ge=vs.find(v=>/^(AIza|AQ\.)/.test(v))||'';
+ if(g){const f=new FormData();f.append('file',blob,'fala.webm');f.append('model','whisper-large-v3-turbo');f.append('language','pt');const r=await fetch('https://api.groq.com/openai/v1/audio/transcriptions',{method:'POST',headers:{Authorization:'Bearer '+g},body:f});const j=await r.json();if(!r.ok)throw new Error((j.error&&j.error.message)||r.status);return j.text||''}
+ if(ge){const b64=await new Promise(ok=>{const fr=new FileReader();fr.onload=()=>ok(String(fr.result).split(',')[1]);fr.readAsDataURL(blob)});const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':ge},body:JSON.stringify({contents:[{role:'user',parts:[{inline_data:{mime_type:(blob.type||'audio/webm').split(';')[0],data:b64}},{text:'Transcreva exatamente esta fala em português. Responda só com o texto falado.'}]}]})});const j=await r.json();if(!r.ok)throw new Error((j.error&&j.error.message)||r.status);return(((j.candidates||[])[0]||{}).content||{parts:[]}).parts.map(p=>p.text||'').join('').trim()}
+ throw new Error('para a IA entender a fala, guarde uma chave Groq ou Gemini')}
+function ouvir(alvo,bt){if(rec){try{rec.stop()}catch(e){}return}if(grav){grav.stop();return}calar();
+ const poe=t=>{const el=$(alvo);el.value=(el.value?el.value+' ':'')+t;el.dispatchEvent(new Event('input'))};
+ if(SR&&!G.get('micIA',false)){rec=new SR();rec.lang='pt-BR';rec.continuous=false;bt.classList.add('grav');
+  rec.onresult=e=>{let t='';for(const r of e.results)if(r.isFinal)t+=r[0].transcript;if(t)poe(t)};
+  rec.onerror=e=>{if(/network|not-allowed|service-not-allowed|audio-capture/.test(e.error)){G.set('micIA',true);aviso('🎤 O microfone do aparelho não funciona aqui. Liguei "a IA entende a fala" — toque 🎤 de novo.',6000)}};
+  rec.onend=()=>{rec=null;bt.classList.remove('grav')};try{rec.start()}catch(e){rec=null;bt.classList.remove('grav')}return}
+ navigator.mediaDevices.getUserMedia({audio:true}).then(st=>{const ped=[];grav=new MediaRecorder(st);grav.ondataavailable=e=>ped.push(e.data);bt.classList.add('grav');
+  grav.onstop=async()=>{st.getTracks().forEach(t=>t.stop());grav=null;bt.classList.remove('grav');aviso('🎤 Entendendo…');try{poe(await transcrever(new Blob(ped,{type:(ped[0]&&ped[0].type)||'audio/webm'})))}catch(e){aviso('🎤 '+e.message,6000)}};
+  grav.start();aviso('🎤 Gravando… toque de novo para parar.',6000)}).catch(()=>aviso('🎤 Sem permissão do microfone.'))}
+$('#mic').onclick=()=>ouvir('#texto',$('#mic'));$('#micP').onclick=()=>ouvir('#extra',$('#micP'));
+/* ---------- ajustes, backup, painéis ---------- */
+function abrir(id){$(id).hidden=false}
+[['#cX','#pCfg'],['#hX','#pHist'],['#aX','#pAjuda']].forEach(([b,p])=>$(b).onclick=()=>$(p).hidden=true);
+function status(){const l=P.chaves.lista();$('#kst').textContent=l.length?'— ✅ '+l.join(', '):'— falta';$('#st').textContent=(l.length?'IA: '+l.join(', '):'⚠ falta a chave (⚙️)')+' · tudo se salva sozinho'}
+$('#bCfg').onclick=()=>{encherVozes();$('#micIA').checked=G.get('micIA',false);abrir('#pCfg')};$('#bAjuda').onclick=()=>abrir('#pAjuda');
+$('#modelo').value=G.get('modelo','economico');$('#modelo').onchange=()=>G.set('modelo',$('#modelo').value);
+$('#micIA').onchange=()=>G.set('micIA',$('#micIA').checked);
+$('#bChave').onclick=async()=>{const v=$('#chave').value.trim();if(!v)return;const r=await P.atender('/api/settings/keys','POST',{value:v});const j=await r.json().catch(()=>({}));$('#chave').value='';status();aviso(j.error?'❌ '+j.error:'🔑 Chave guardada.')};
+$('#bApagaCh').onclick=async()=>{const l=P.chaves.lista();if(!l.length||!confirm('Apagar as chaves deste aparelho ('+l.join(', ')+')?'))return;for(const n of l)await P.atender('/api/settings/keys/'+encodeURIComponent(n),'DELETE',{});status()};
+$('#bExp').onclick=()=>baixar('gerador-backup-'+new Date().toISOString().slice(0,10)+'.json',new Blob([JSON.stringify({app:'gerador-texto',versao:'22/12-A',regras,acoes:minhasAcoes,hist:G.get('hist',[]),acao,modelo:G.get('modelo','economico'),voz:G.get('voz','')},null,1)],{type:'application/json'}));
+$('#bImpBk').onclick=()=>$('#fBk').click();
+$('#fBk').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;try{const d=JSON.parse(await f.text());if(d.app!=='gerador-texto')throw new Error('não é backup do Gerador');
+ const ids=new Set(regras.map(r=>r.id));(d.regras||[]).forEach(r=>{if(!ids.has(r.id))regras.push(r)});G.set('regras',regras);
+ const ia=new Set(minhasAcoes.map(a=>a.id));(d.acoes||[]).forEach(a=>{if(!ia.has(a.id))minhasAcoes.push(a)});G.set('acoes',minhasAcoes);
+ const h=G.get('hist',[]),ih=new Set(h.map(x=>x.id));(d.hist||[]).forEach(x=>{if(!ih.has(x.id))h.push(x)});G.set('hist',h.sort((a,b)=>b.q-a.q).slice(0,60));
+ pintarRegras();pintarAcoes();aviso('✅ Importado (somado ao que já tinha).')}catch(er){aviso('❌ '+er.message)}};
+marcaVoz();pintarAcoes();pintarRegras();status();previa();
+if(!P.chaves.lista().length)setTimeout(()=>{encherVozes();abrir('#pCfg')},300);
+})();
+</script></body></html>
